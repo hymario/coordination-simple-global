@@ -1,8 +1,10 @@
 "use strict";
-/* Collective Coordination — simple global PWA: counter, world map, info, forum.
+/* Collective Coordination — simple global PWA: counter, world map, info,
+   and the forum on its own page (forum.html).
    Purpose: convince people that humans can coordinate.
-   All data stays local on the device (localStorage) until a common
-   sync server is connected. */
+   Data mode: if window.SERVER_URL is set in config.js, the counter and the
+   forum are COMMON for everyone through that server (Cloudflare Worker + D1,
+   see server/). Otherwise everything stays local on this device. */
 const WORLD_POP = 8100000000;    // Earth population (UN estimate ~8.1 billion)
 const LS_KEY = "coord_simple_global_v1";
 // Continents: [name, population estimate ~2024-2026]
@@ -79,6 +81,8 @@ function seedState() {
     country: "Greece",
     localConnected: {},    // country -> local connections (demo, this device only)
     posts: seedPosts(),
+    announcement: null,    // {text, author, ts} moderator announcement on home
+    moderationLog: [],     // public log of moderator actions (local mode)
     sim: { people: WORLD_POP, euros: 1, agree: 100 }
   };
 }
@@ -90,6 +94,8 @@ function sanitize(raw) {
   if (typeof raw.country === "string" && COUNTRIES.some((c) => c[0] === raw.country)) s.country = raw.country;
   if (raw.localConnected && typeof raw.localConnected === "object") s.localConnected = raw.localConnected;
   if (Array.isArray(raw.posts) && raw.posts.length) s.posts = raw.posts.filter((p) => p && p.id && p.title);
+  if (raw.announcement && typeof raw.announcement.text === "string") s.announcement = raw.announcement;
+  if (Array.isArray(raw.moderationLog)) s.moderationLog = raw.moderationLog.filter((e) => e && e.action);
   if (raw.sim && typeof raw.sim === "object") s.sim = Object.assign(s.sim, raw.sim);
   return s;
 }
@@ -107,20 +113,125 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.style.display = "none"; }, 3400);
 }
 
+/* ---------- Common server (optional) ---------- */
+let remote = { loaded: false, loading: false, tried: false, error: null,
+               connected: null, byCountry: {}, connectedSelf: false, posts: null,
+               announcement: null, moderationLog: null, isModerator: false };
+function serverUrl() { return String(window.SERVER_URL || "").trim().replace(/\/+$/, ""); }
+function isServerMode() { return !!serverUrl(); }
+function pageKind() {
+  if (window.PAGE) return window.PAGE;
+  try { return /forum\.html$/.test(location.pathname || "") ? "forum" : "home"; }
+  catch (e) { return "home"; }
+}
+function authHeaders() {
+  const h = {};
+  if (S.user && S.user.provider === "google" && S.user.credential) h["Authorization"] = "Bearer " + S.user.credential;
+  else if (S.user && S.user.provider === "demo") h["X-Demo-Name"] = encodeURIComponent(S.user.name);
+  return h;
+}
+async function apiFetch(path, opts) {
+  const res = await fetch(serverUrl() + path, Object.assign({}, opts, {
+    headers: Object.assign({ "Content-Type": "application/json" }, authHeaders(), (opts && opts.headers) || {})
+  }));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ("Server error " + res.status));
+  return data;
+}
+function normalizeComment(c) {
+  return { id: c.id, author: c.author, body: c.body, ts: c.ts, score: c.score || 0,
+           removed: !!c.removed, removedReason: c.removedReason || null,
+           votes: c.myVote ? { [voterKey()]: c.myVote } : {},
+           replies: (c.replies || []).map(normalizeComment) };
+}
+function normalizePost(p) {
+  return { id: p.id, cat: p.cat, title: p.title, body: p.body, author: p.author,
+           ts: p.ts, score: p.score || 0, pinned: !!p.pinned,
+           removed: !!p.removed, removedReason: p.removedReason || null,
+           votes: p.myVote ? { [voterKey()]: p.myVote } : {},
+           comments: (p.comments || []).map(normalizeComment) };
+}
+function applyCounter(data) {
+  remote.connected = data.connected;
+  remote.byCountry = data.byCountry || {};
+  remote.connectedSelf = !!data.connectedSelf;
+  S.connected = S.user ? remote.connectedSelf : false;
+}
+async function loadRemote(force) {
+  if (!isServerMode() || remote.loading || (remote.tried && !force)) return;
+  remote.loading = true; remote.tried = true;
+  try {
+    const [counter, forum] = await Promise.all([
+      apiFetch("/counter"), apiFetch("/forum/posts")
+    ]);
+    applyCounter(counter);
+    remote.posts = (forum.posts || []).map(normalizePost);
+    remote.announcement = forum.announcement || null;
+    remote.moderationLog = forum.moderationLog || [];
+    remote.isModerator = !!forum.isModerator;
+    remote.loaded = true; remote.error = null;
+  } catch (e) {
+    remote.error = e.message || "unreachable";
+  }
+  remote.loading = false;
+  save(); render();
+}
+function postsList() { return (isServerMode() && remote.posts) ? remote.posts : S.posts; }
+function connectedIn(country) {
+  return isServerMode() && remote.loaded
+    ? (remote.byCountry[country] || 0)
+    : (S.localConnected[country] || 0);
+}
+function serverStatusHtml() {
+  if (!isServerMode())
+    return `<p class="small server-note">📱 Local mode: this shows only this device. Set <b>SERVER_URL</b> in config.js for a common counter and forum for everyone.</p>`;
+  if (remote.error)
+    return `<p class="small server-note">⚠️ Common server unreachable (${esc(remote.error)}). Showing this device's local copy. <button class="chip" onclick="loadRemote(true)">Retry</button></p>`;
+  if (!remote.loaded)
+    return `<p class="small server-note">🌐 Connecting to the common server…</p>`;
+  return `<p class="small server-note">🌐 Common server: everyone sees the same counter and forum.</p>`;
+}
+
 /* ---------- Counter ---------- */
 function counterData() {
   const total = WORLD_POP;
-  const local = Object.values(S.localConnected).reduce((a, b) => a + (Number(b) || 0), 0);
-  const connected = S.connected ? Math.max(1, local) : local;
+  let connected;
+  if (isServerMode() && remote.connected != null) connected = remote.connected;
+  else {
+    const local = Object.values(S.localConnected).reduce((a, b) => a + (Number(b) || 0), 0);
+    connected = S.connected ? Math.max(1, local) : local;
+  }
   return { total, connected, pct: total ? (connected / total) * 100 : 0, remaining: total - connected, guardians: Math.ceil(total / 100) };
 }
-function connectCounter() {
+async function connectCounter() {
   if (S.connected) { toast("You are already connected to the counter."); return; }
-  S.connected = true;
-  S.localConnected[S.country] = (S.localConnected[S.country] || 0) + 1;
+  if (isServerMode()) {
+    if (!requireUser("connect to the common counter")) return;
+    try {
+      applyCounter(await apiFetch("/counter/connect", { method: "POST", body: JSON.stringify({ country: S.country }) }));
+      remote.loaded = true; remote.error = null;
+    } catch (e) { toast("Server: " + e.message); return; }
+  } else {
+    S.connected = true;
+    S.localConnected[S.country] = (S.localConnected[S.country] || 0) + 1;
+  }
   save(); render();
   toast("Connected! No payment — coordination first.");
-  document.getElementById("counter").scrollIntoView({ behavior: "smooth" });
+  const el = document.getElementById("counter");
+  if (el) el.scrollIntoView({ behavior: "smooth" });
+}
+async function disconnectCounter() {
+  if (!S.connected) return;
+  if (isServerMode()) {
+    try {
+      applyCounter(await apiFetch("/counter/disconnect", { method: "POST", body: "{}" }));
+    } catch (e) { toast("Server: " + e.message); return; }
+  } else {
+    S.connected = false;
+    if (S.localConnected[S.country]) S.localConnected[S.country] -= 1;
+  }
+  save(); render();
+  toast("Disconnected from the counter.");
 }
 
 /* ---------- World map ---------- */
@@ -130,7 +241,7 @@ function mapSvg() {
   const x = (lon) => ((lon - lonMin) / (lonMax - lonMin)) * W;
   const y = (lat) => H - ((lat - latMin) / (latMax - latMin)) * H;
   const dots = COUNTRIES.filter(([name]) => name !== "Other / not listed").map(([name, pop, lat, lon]) => {
-    const local = S.localConnected[name] || 0;
+    const local = connectedIn(name);
     const pct = pop ? (local / pop) * 100 : 0;
     const r = Math.max(3, Math.min(14, Math.sqrt(pop) / 3200));
     const fill = local > 0 ? "#1d9e75" : "#0e7c86";
@@ -141,14 +252,14 @@ function mapSvg() {
 function continentRows() {
   return CONTINENTS.map(([name, pop]) => {
     const local = COUNTRIES.filter((c) => c[4] === name)
-      .reduce((a, c) => a + (S.localConnected[c[0]] || 0), 0);
+      .reduce((a, c) => a + connectedIn(c[0]), 0);
     const pct = pop ? (local / pop) * 100 : 0;
     return `<div class="muni-row"><span>${esc(name)}</span><span class="muted">${local} / ${fmt(pop)}</span><b>${pct.toFixed(6)}%</b></div>`;
   }).join("");
 }
 function countryRows() {
   return COUNTRIES.slice().sort((a, b) => b[1] - a[1]).map(([name, pop]) => {
-    const local = S.localConnected[name] || 0;
+    const local = connectedIn(name);
     const pct = pop ? (local / pop) * 100 : 0;
     return `<div class="muni-row"><span>${esc(name)}</span><span class="muted">${local} / ${fmt(pop)}</span><b>${pct.toFixed(6)}%</b></div>`;
   }).join("");
@@ -171,7 +282,7 @@ function hotScore(p) {
   return (p.score + (p.comments ? p.comments.length * 2 : 0)) / Math.pow(ageH + 2, 1.4);
 }
 function sortedPosts() {
-  let list = S.posts.slice();
+  let list = postsList().slice();
   if (ui.cat !== "All") list = list.filter((p) => p.cat === ui.cat);
   if (ui.query) {
     const q = ui.query.toLowerCase();
@@ -180,6 +291,7 @@ function sortedPosts() {
   if (ui.sort === "new") list.sort((a, b) => b.ts - a.ts);
   else if (ui.sort === "top") list.sort((a, b) => b.score - a.score);
   else list.sort((a, b) => hotScore(b) - hotScore(a));
+  list.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)); // pinned announcements first
   return list;
 }
 function voterKey() { return S.user ? (S.user.email || S.user.name) : null; }
@@ -189,9 +301,17 @@ function requireUser(action) {
   window.scrollTo({ top: 0, behavior: "smooth" });
   return false;
 }
-function votePost(id, dir) {
+async function votePost(id, dir) {
   if (!requireUser("vote")) return;
-  const p = S.posts.find((x) => x.id === id); if (!p) return;
+  const p = postsList().find((x) => x.id === id); if (!p) return;
+  if (isServerMode() && remote.posts) {
+    try {
+      const r = await apiFetch("/forum/vote", { method: "POST", body: JSON.stringify({ targetType: "post", targetId: id, dir }) });
+      p.score = r.score; p.votes = r.myVote ? { [voterKey()]: r.myVote } : {};
+      renderForum();
+    } catch (e) { toast("Server: " + e.message); }
+    return;
+  }
   p.votes = p.votes || {};
   const k = voterKey(), prev = p.votes[k] || 0;
   const next = prev === dir ? 0 : dir;
@@ -199,11 +319,22 @@ function votePost(id, dir) {
   if (next === 0) delete p.votes[k]; else p.votes[k] = next;
   save(); renderForum();
 }
-function voteComment(postId, commentId, dir) {
-  if (!requireUser("vote")) return;
-  const p = S.posts.find((x) => x.id === postId); if (!p) return;
+function findComment(p, commentId) {
   const find = (list) => { for (const c of list || []) { if (c.id === commentId) return c; const r = find(c.replies); if (r) return r; } return null; };
-  const c = find(p.comments); if (!c) return;
+  return p ? find(p.comments) : null;
+}
+async function voteComment(postId, commentId, dir) {
+  if (!requireUser("vote")) return;
+  const p = postsList().find((x) => x.id === postId); if (!p) return;
+  const c = findComment(p, commentId); if (!c) return;
+  if (isServerMode() && remote.posts) {
+    try {
+      const r = await apiFetch("/forum/vote", { method: "POST", body: JSON.stringify({ targetType: "comment", targetId: commentId, dir }) });
+      c.score = r.score; c.votes = r.myVote ? { [voterKey()]: r.myVote } : {};
+      renderForum();
+    } catch (e) { toast("Server: " + e.message); }
+    return;
+  }
   c.votes = c.votes || {};
   const k = voterKey(), prev = c.votes[k] || 0;
   const next = prev === dir ? 0 : dir;
@@ -211,34 +342,164 @@ function voteComment(postId, commentId, dir) {
   if (next === 0) delete c.votes[k]; else c.votes[k] = next;
   save(); renderForum();
 }
-function addPost(ev) {
+async function addPost(ev) {
   ev.preventDefault();
   if (!requireUser("start a thread")) return;
   const title = document.getElementById("newTitle").value.trim();
   const body = document.getElementById("newBody").value.trim();
   const cat = document.getElementById("newCat").value;
   if (!title || !body) { toast("Write a title and a text."); return; }
-  S.posts.unshift({ id: uid(), cat, title, body, author: S.user.name, ts: Date.now(), score: 1, votes: { [voterKey()]: 1 }, comments: [] });
+  if (isServerMode() && remote.posts) {
+    try {
+      const r = await apiFetch("/forum/posts", { method: "POST", body: JSON.stringify({ cat, title, body }) });
+      remote.posts.unshift(normalizePost(r.post));
+    } catch (e) { toast("Server: " + e.message); return; }
+  } else {
+    S.posts.unshift({ id: uid(), cat, title, body, author: S.user.name, ts: Date.now(), score: 1, votes: { [voterKey()]: 1 }, comments: [] });
+  }
   ui.showNew = false; ui.sort = "new"; ui.cat = "All";
-  save(); renderForum(); toast("Thread published (locally on this device).");
+  save(); renderForum();
+  toast(isServerMode() && remote.posts ? "Thread published for everyone." : "Thread published (locally on this device).");
 }
-function addComment(ev, postId, parentId) {
+async function addComment(ev, postId, parentId) {
   ev.preventDefault();
   if (!requireUser("comment")) return;
   const input = ev.target.querySelector("textarea");
   const body = input.value.trim();
   if (!body) { toast("Write a comment."); return; }
-  const p = S.posts.find((x) => x.id === postId); if (!p) return;
-  const comment = { id: uid(), author: S.user.name, body, ts: Date.now(), score: 1, votes: { [voterKey()]: 1 }, replies: [] };
+  const p = postsList().find((x) => x.id === postId); if (!p) return;
+  let comment = { id: uid(), author: S.user.name, body, ts: Date.now(), score: 1, votes: { [voterKey()]: 1 }, replies: [] };
+  if (isServerMode() && remote.posts) {
+    try {
+      const r = await apiFetch("/forum/posts/" + encodeURIComponent(postId) + "/comments",
+        { method: "POST", body: JSON.stringify({ body, parentId: parentId || null }) });
+      comment = normalizeComment(r.comment);
+    } catch (e) { toast("Server: " + e.message); return; }
+  }
   if (parentId) {
-    const find = (list) => { for (const c of list || []) { if (c.id === parentId) return c; const r = find(c.replies); if (r) return r; } return null; };
-    const parent = find(p.comments);
+    const parent = findComment(p, parentId);
     if (parent) { parent.replies = parent.replies || []; parent.replies.push(comment); }
     else p.comments.push(comment);
   } else p.comments.push(comment);
   save(); renderForum();
 }
 function countComments(list) { return (list || []).reduce((a, c) => a + 1 + countComments(c.replies), 0); }
+
+/* ---------- Moderator (limited powers) ----------
+   A moderator can ONLY: remove spam (soft delete, marked "removed by
+   moderator — spam"), pin/unpin an announcement thread, and post the home
+   announcement. No editing other people's text, no deleting ideas or
+   disagreement, no changing the counter or votes. Every action goes to a
+   public moderation log. In server mode the server enforces this by
+   verifying the Google email against its MODERATOR_EMAILS list. */
+function moderatorEmails() {
+  return (window.MODERATOR_EMAILS || []).map((e) => String(e).trim().toLowerCase()).filter(Boolean);
+}
+function isModerator() {
+  if (!S.user) return false;
+  if (isServerMode() && remote.loaded) return remote.isModerator;
+  if (S.user.provider === "google")
+    return !!S.user.email && moderatorEmails().includes(S.user.email.toLowerCase());
+  // Demo sign-in: local testing only, anyone can claim the demo name.
+  const demoName = String(window.DEMO_MODERATOR_NAME || "").trim().toLowerCase();
+  return !!demoName && S.user.name.trim().toLowerCase() === demoName;
+}
+function announcementData() {
+  return (isServerMode() && remote.loaded) ? remote.announcement : S.announcement;
+}
+function moderationLogData() {
+  return (isServerMode() && remote.loaded && remote.moderationLog) ? remote.moderationLog : S.moderationLog;
+}
+function logModeration(action, targetType, targetId, reason) {
+  S.moderationLog.unshift({ id: uid(), action, targetType, targetId,
+    reason: reason || null, moderator: S.user ? S.user.name : "", ts: Date.now() });
+}
+async function modRemovePost(id) {
+  if (!isModerator()) { toast("Only the moderator can remove spam."); return; }
+  const p = postsList().find((x) => x.id === id); if (!p || p.removed) return;
+  if (typeof confirm === "function" && !confirm("Remove this thread as spam? It stays visible as 'removed by moderator — spam' and the action is logged publicly.")) return;
+  if (isServerMode() && remote.posts) {
+    try { await apiFetch("/moderation/remove", { method: "POST", body: JSON.stringify({ targetType: "post", targetId: id, reason: "spam" }) }); }
+    catch (e) { toast("Server: " + e.message); return; }
+    await loadRemote(true);
+  } else {
+    p.removed = true; p.removedReason = "spam";
+    logModeration("remove_spam", "post", id, "spam");
+    save(); renderForum();
+  }
+  toast("Thread removed as spam (logged publicly).");
+}
+async function modRemoveComment(postId, commentId) {
+  if (!isModerator()) { toast("Only the moderator can remove spam."); return; }
+  const p = postsList().find((x) => x.id === postId); if (!p) return;
+  const c = findComment(p, commentId); if (!c || c.removed) return;
+  if (typeof confirm === "function" && !confirm("Remove this comment as spam? It stays visible as 'removed by moderator — spam' and the action is logged publicly.")) return;
+  if (isServerMode() && remote.posts) {
+    try { await apiFetch("/moderation/remove", { method: "POST", body: JSON.stringify({ targetType: "comment", targetId: commentId, reason: "spam" }) }); }
+    catch (e) { toast("Server: " + e.message); return; }
+    await loadRemote(true);
+  } else {
+    c.removed = true; c.removedReason = "spam";
+    logModeration("remove_spam", "comment", commentId, "spam");
+    save(); renderForum();
+  }
+  toast("Comment removed as spam (logged publicly).");
+}
+async function modTogglePin(id) {
+  if (!isModerator()) { toast("Only the moderator can pin announcements."); return; }
+  const p = postsList().find((x) => x.id === id); if (!p || p.removed) return;
+  const pinned = !p.pinned;
+  if (isServerMode() && remote.posts) {
+    try { await apiFetch("/moderation/pin", { method: "POST", body: JSON.stringify({ postId: id, pinned }) }); }
+    catch (e) { toast("Server: " + e.message); return; }
+    await loadRemote(true);
+  } else {
+    p.pinned = pinned;
+    logModeration(pinned ? "pin" : "unpin", "post", id, null);
+    save(); renderForum();
+  }
+  toast(pinned ? "Announcement pinned (logged publicly)." : "Announcement unpinned (logged publicly).");
+}
+async function modSetAnnouncement(ev) {
+  ev.preventDefault();
+  if (!isModerator()) { toast("Only the moderator can post the announcement."); return; }
+  const input = document.getElementById("announcementText");
+  const text = input ? input.value.trim() : "";
+  if (isServerMode() && remote.loaded) {
+    try { await apiFetch("/moderation/announcement", { method: "POST", body: JSON.stringify({ text }) }); }
+    catch (e) { toast("Server: " + e.message); return; }
+    await loadRemote(true);
+  } else {
+    S.announcement = text ? { text, author: S.user.name, ts: Date.now() } : null;
+    logModeration(text ? "announcement" : "announcement_clear", "announcement", null, null);
+    save(); render();
+  }
+  toast(text ? "Announcement posted (logged publicly)." : "Announcement cleared (logged publicly).");
+}
+function announcementHtml() {
+  const a = announcementData();
+  const form = isModerator() ? `<form onsubmit="modSetAnnouncement(event)">
+      <label for="announcementText">📣 Moderator announcement (shown to everyone on the home page)</label>
+      <textarea id="announcementText" placeholder="Announcement… (empty + save clears it)">${a ? esc(a.text) : ""}</textarea>
+      <p><button class="btn small" type="submit">Save announcement</button></p></form>` : "";
+  if (!a && !form) return "";
+  return `<section id="announcement"><div class="card announcement-card">
+    ${a ? `<div class="post-meta">📣 <b>Announcement</b> · ${esc(a.author)} <span class="mod-badge">Moderator</span> · ${timeAgo(a.ts)}</div>
+    <div class="post-body">${esc(a.text)}</div>` : ""}
+    ${form}</div></section>`;
+}
+function moderationLogHtml() {
+  const log = moderationLogData() || [];
+  const rows = log.slice(0, 50).map((e) => {
+    const what = { remove_spam: "removed " + e.targetType + " as spam", pin: "pinned a thread",
+      unpin: "unpinned a thread", announcement: "posted the announcement",
+      announcement_clear: "cleared the announcement" }[e.action] || e.action;
+    return `<div class="post-meta">🛡️ <b>${esc(e.moderator)}</b> ${esc(what)} · ${timeAgo(e.ts)}</div>`;
+  }).join("");
+  return `<div class="card"><h2>🛡️ Moderation log</h2>
+    <p class="muted">Public and append-only. The moderator can only remove spam, pin announcements and post the home announcement — never edit other people's text, delete ideas, or touch the counter and votes.</p>
+    ${rows || `<p class="muted">No moderation actions yet.</p>`}</div>`;
+}
 
 /* ---------- Google / demo sign-in ---------- */
 function decodeJwt(token) {
@@ -250,18 +511,19 @@ function decodeJwt(token) {
 function onGoogleCredential(resp) {
   const data = resp && resp.credential ? decodeJwt(resp.credential) : null;
   if (!data) { toast("Google sign-in did not complete."); return; }
-  S.user = { name: data.name || data.email || "Citizen", email: data.email || "", picture: data.picture || "", provider: "google" };
-  save(); render(); toast("Welcome, " + S.user.name + "!");
+  S.user = { name: data.name || data.email || "Citizen", email: data.email || "", picture: data.picture || "", provider: "google", credential: resp.credential };
+  save(); render(); toast("Welcome, " + S.user.name + "!"); loadRemote(true);
 }
 function demoLogin(ev) {
   ev.preventDefault();
   const name = document.getElementById("demoName").value.trim();
   if (!name) { toast("Write your name."); return; }
   S.user = { name, email: "", picture: "", provider: "demo" };
-  save(); render(); toast("Signed in (demo) as " + name + ".");
+  save(); render(); toast("Signed in (demo) as " + name + "."); loadRemote(true);
 }
 function logout() {
-  S.user = null; save(); render(); toast("Signed out.");
+  S.user = null;
+  save(); render(); toast("Signed out."); loadRemote(true);
 }
 function initGoogle() {
   const box = document.getElementById("googleBtn");
@@ -286,7 +548,7 @@ function authHtml() {
     const av = S.user.picture
       ? `<img src="${esc(S.user.picture)}" alt="">`
       : `<span class="avatar">${esc((S.user.name || "?").trim().charAt(0).toUpperCase())}</span>`;
-    return `<span class="user-chip">${av}${esc(S.user.name)}</span>
+    return `<span class="user-chip">${av}${esc(S.user.name)}${isModerator() ? ` <span class="mod-badge">Moderator</span>` : ""}</span>
       <button class="btn secondary small" onclick="logout()">Sign out</button>`;
   }
   const hasGoogle = !!(window.GOOGLE_CLIENT_ID || "").trim();
@@ -315,10 +577,12 @@ function counterHtml() {
     </div>
     <p style="margin-top:18px">
       ${S.connected
-        ? `<button class="btn" disabled>✓ You are connected</button>`
+        ? `<button class="btn" disabled>✓ You are connected</button>
+           <button class="btn secondary" onclick="disconnectCounter()">Disconnect</button>`
         : `<button class="btn" onclick="connectCounter()">Connect to the counter</button>`}
     </p>
-    <p class="small" style="color:#fff;opacity:.85">No payment, no obligation. This counter shows this device's connections until a common sync server connects everyone.</p>
+    <p class="small" style="color:#fff;opacity:.85">No payment, no obligation.${isServerMode() ? " Sign in first so your connection counts once, for everyone." : ""}</p>
+    ${serverStatusHtml()}
   </div></section>`;
 }
 
@@ -335,7 +599,7 @@ function mapHtml() {
     <div class="muni-list">${continentRows()}</div>
     <h3>Countries and connection %</h3>
     <div class="muni-list">${countryRows()}</div>
-    <p class="small">Denominators are rounded population estimates. Percentages are local to this device until the common sync server.</p>
+    <p class="small">Denominators are rounded population estimates.</p>${serverStatusHtml()}
   </div></section>`;
 }
 function setCountry(name) { S.country = name; save(); render(); }
@@ -418,7 +682,8 @@ function commentsHtml(post, list, depth) {
     const my = voterKey() && c.votes ? c.votes[voterKey()] || 0 : 0;
     return `<div class="comment">
       <div class="post-meta"><b>${esc(c.author)}</b> · ${timeAgo(c.ts)} · ${c.score || 0} points</div>
-      <div class="post-body">${esc(c.body)}</div>
+      <div class="post-body">${c.removed ? `<i class="muted">[Removed by moderator — spam]</i>` : esc(c.body)}</div>
+      ${isModerator() && !c.removed ? `<button class="chip mod-btn" onclick="modRemoveComment('${post.id}','${c.id}')">🛡️ Remove spam</button>` : ""}
       <button class="chip ${my === 1 ? "on" : ""}" onclick="voteComment('${post.id}','${c.id}',1)">▲</button>
       <button class="chip ${my === -1 ? "on" : ""}" onclick="voteComment('${post.id}','${c.id}',-1)">▼</button>
       ${depth < 2 ? `<details style="display:inline-block;border:0;background:none;padding:0;margin:0 0 0 6px"><summary style="display:inline;font-size:14px">Reply</summary>
@@ -438,9 +703,12 @@ function postHtml(p) {
       <button class="${my === -1 ? "on-down" : ""}" onclick="votePost('${p.id}',-1)" aria-label="Downvote">▼</button>
     </div>
     <div class="post-main">
-      <button class="post-title" onclick="togglePost('${p.id}')">${esc(p.title)}</button>
-      <div class="post-meta"><span class="tag">${esc(p.cat)}</span> by <b>${esc(p.author)}</b> · ${timeAgo(p.ts)} · 💬 ${countComments(p.comments)} comments</div>
-      ${open ? `<div class="post-body">${esc(p.body)}</div>
+      <button class="post-title" onclick="togglePost('${p.id}')">${p.pinned ? "📌 " : ""}${p.removed ? "[Removed by moderator — spam]" : esc(p.title)}</button>
+      <div class="post-meta"><span class="tag">${esc(p.cat)}</span>${p.pinned ? ` <span class="tag">📌 Pinned announcement</span>` : ""} by <b>${esc(p.author)}</b> · ${timeAgo(p.ts)} · 💬 ${countComments(p.comments)} comments</div>
+      ${isModerator() && !p.removed ? `<div class="forum-tools">
+        <button class="chip mod-btn" onclick="modTogglePin('${p.id}')">${p.pinned ? "📌 Unpin" : "📌 Pin announcement"}</button>
+        <button class="chip mod-btn" onclick="modRemovePost('${p.id}')">🛡️ Remove spam</button></div>` : ""}
+      ${open ? `<div class="post-body">${p.removed ? `<i class="muted">[Removed by moderator — spam]</i>` : esc(p.body)}</div>
         <h3>Comments</h3>
         ${commentsHtml(p, p.comments, 0) || `<p class="muted">No comments yet. Write the first one.</p>`}
         <form onsubmit="addComment(event,'${p.id}',null)">
@@ -456,6 +724,7 @@ function forumHtml() {
   const cats = ["All"].concat(CATEGORIES);
   const posts = sortedPosts();
   return `<section id="forum">
+    <p><a class="back-link" href="index.html">← Back to the counter, map and information</a></p>
     <div class="card">
       <h2>💬 Forum</h2>
       <p class="muted">Communication and questions about the project. Ask, challenge, propose.</p>
@@ -477,9 +746,10 @@ function forumHtml() {
         <textarea id="newBody" placeholder="Write your thread…" required></textarea>
         <p><button class="btn" type="submit">Publish thread</button></p>
       </form>` : ""}
-      <p class="small">Note: for now, threads are stored locally on this device. A common forum for everyone needs a common backend/sync server — the server is written and waiting for a host.</p>
+      ${serverStatusHtml()}
     </div>
     <div id="postList">${posts.length ? posts.map(postHtml).join("") : `<div class="card"><p class="muted">No threads here. Start the first one.</p></div>`}</div>
+    ${moderationLogHtml()}
   </section>`;
 }
 function setSort(s) { ui.sort = s; renderForum(); }
@@ -492,6 +762,17 @@ function setQuery(q) {
 function toggleNew() {
   if (!ui.showNew && !requireUser("start a thread")) return;
   ui.showNew = !ui.showNew; renderForum();
+}
+function forumTeaserHtml() {
+  const posts = sortedPosts().slice(0, 3);
+  return `<section id="forum-teaser"><div class="card">
+    <h2>💬 Forum</h2>
+    <p class="muted">Communication and questions about the project — ask, challenge, propose. The forum has its own page.</p>
+    ${posts.map((p) => `<div class="post-meta"><span class="tag">${esc(p.cat)}</span>
+      <a href="forum.html"><b>${esc(p.title)}</b></a> · ${p.score} points · 💬 ${countComments(p.comments)}</div>`).join("")}
+    <p style="margin-top:14px"><a class="btn" href="forum.html">Open the forum →</a></p>
+    ${serverStatusHtml()}
+  </div></section>`;
 }
 function renderForum() {
   const el = document.getElementById("forum");
@@ -514,7 +795,12 @@ function shareSite() {
 
 function render() {
   document.getElementById("authBox").innerHTML = authHtml();
-  document.getElementById("app").innerHTML = counterHtml() + mapHtml() + infoHtml() + forumHtml() + qrHtml();
+  document.getElementById("app").innerHTML = pageKind() === "forum"
+    ? announcementHtml() + forumHtml()
+    : announcementHtml() + counterHtml() + mapHtml() + infoHtml() + forumTeaserHtml() + qrHtml();
   initGoogle();
+  if (isServerMode() && !remote.tried) loadRemote();
 }
 render();
+if (isServerMode() && typeof setInterval === "function")
+  setInterval(() => loadRemote(true), 30000);

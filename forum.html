@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Forum — Collective Coordination</title>
+<meta name="description" content="Forum for the Collective Coordination / Open Agora v2 project: communication, questions, ideas and doubts.">
+<meta name="theme-color" content="#0b3d5c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css?v=4">
+<script src="config.js?v=4"></script>
+<script>window.PAGE = "forum";</script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="index.html" aria-label="Collective Coordination — home">
+    <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+    <span><b>Coordination</b><small>Collective Coordination · Open Agora v2</small></span>
+  </a>
+  <div id="authBox" class="auth-box"></div>
+</header>
+
+<nav class="tabs" aria-label="Sections">
+  <a href="index.html#counter">Counter</a><a href="index.html#map">Map</a><a href="index.html#info">What it is</a><a href="forum.html" aria-current="page">Forum</a>
+</nav>
+
+<main id="top">
+  <div id="app"><p class="loading">Loading…</p></div>
+  <noscript><p class="card">JavaScript is needed for this page to work.</p></noscript>
+</main>
+
+<footer>
+  <p><b>Citizens, not an organisation.</b> Autonomous entities operating cooperatively.</p>
+  <p class="small">Open code under the AGPL-3.0 licence — open forever, nobody can close it.</p>
+</footer>
+
+<script src="app.js?v=4"></script>
+<script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {}));
+}
+</script>
+</body>
+</html>

@@ -9,8 +9,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="styles.css?v=2">
-<script src="config.js?v=2"></script>
+<link rel="stylesheet" href="styles.css?v=4">
+<script src="config.js?v=4"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -23,7 +23,7 @@
 </header>
 
 <nav class="tabs" aria-label="Sections">
-  <a href="#counter">Counter</a><a href="#map">Map</a><a href="#info">What it is</a><a href="#forum">Forum</a>
+  <a href="#counter">Counter</a><a href="#map">Map</a><a href="#info">What it is</a><a href="forum.html">Forum</a>
 </nav>
 
 <main id="top">
@@ -36,7 +36,7 @@
   <p class="small">Open code under the AGPL-3.0 licence — open forever, nobody can close it.</p>
 </footer>
 
-<script src="app.js?v=2"></script>
+<script src="app.js?v=4"></script>
 <script>
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {}));

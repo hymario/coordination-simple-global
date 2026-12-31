@@ -1,0 +1,30 @@
+# Collective Coordination — common server on Cloudflare Workers + D1 (free tier).
+# Deploy steps are in ../README.md ("Common free server").
+name = "coordination-simple-server"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+
+[vars]
+# Origin allowed to call the API from the browser. "*" works everywhere;
+# tighten it to the site's origin once it is live, e.g.
+# ALLOWED_ORIGIN = "https://hymario.github.io"
+ALLOWED_ORIGIN = "*"
+# Same Google OAuth Client ID as in ../config.js. Leave empty for demo
+# sign-in (any name) while testing; set it before going public so writes
+# require a verified Google ID token.
+GOOGLE_CLIENT_ID = ""
+# Moderator (limited powers: remove spam, pin announcements, home
+# announcement; public log). Comma-separated Google emails — Mario's
+# Google account. The same list goes in ../config.js (MODERATOR_EMAILS)
+# for the UI; this server list is the one that enforces it.
+MODERATOR_EMAILS = "hazizimarios98@gmail.com"
+# Demo moderator name for LOCAL testing only, while GOOGLE_CLIENT_ID is
+# empty: a demo sign-in with exactly this name gets the moderator buttons.
+# Anyone can claim a demo name — never rely on it in public.
+DEMO_MODERATOR_NAME = "mario"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "coordination-simple"
+# Paste the id printed by:  wrangler d1 create coordination-simple
+database_id = "REPLACE_WITH_D1_DATABASE_ID"

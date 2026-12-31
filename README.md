@@ -32,14 +32,16 @@ it is to convince people that **humans can coordinate**.
 
 ## Two data modes
 
-- **`SERVER_URL` empty in `config.js` (default):** everything stays local on
-  the device (`localStorage`) — session, counter connection, forum. The page
-  says so clearly ("📱 Local mode").
-- **`SERVER_URL` set:** the counter and the forum are **common for everyone**
-  through the server: same connected count (per country too), same threads,
-  comments and votes on every device. The page shows "🌐 Common server".
-  If the server is unreachable it says so and falls back to the local copy.
-  Connecting to the common counter needs sign-in, so each person counts once.
+- **`SERVER_URL` set in `config.js` (current default):** the counter and the
+  forum are **common for everyone** through the live common server,
+  https://coordination-simple-server.hazizimarios98.workers.dev — same
+  connected count (per country too), same threads, comments and votes on
+  every device. The page shows "🌐 Common server". If the server is
+  unreachable it says so and falls back to the local copy. Connecting to
+  the common counter needs sign-in, so each person counts once.
+- **`SERVER_URL` empty:** everything stays local on the device
+  (`localStorage`) — session, counter connection, forum. The page says so
+  clearly ("📱 Local mode").
 
 ## Common free server — deploy to Cloudflare (free tier)
 
@@ -60,13 +62,15 @@ npx wrangler d1 execute coordination-simple --remote --file=schema.sql
 npx wrangler deploy                         # prints your https://...workers.dev URL
 ```
 
-Then put that URL in `../config.js`:
+The deployed server's URL is already set in `../config.js`:
 
 ```js
-window.SERVER_URL = "https://coordination-simple-server.<your-subdomain>.workers.dev";
+window.SERVER_URL = "https://coordination-simple-server.hazizimarios98.workers.dev";
 ```
 
-and re-upload `config.js` with the site. Done — counter and forum are common.
+so the counter and forum are common for everyone. If you deploy your own
+copy, replace that URL with your Worker's and re-upload `config.js` with
+the site.
 
 Auth on the server:
 

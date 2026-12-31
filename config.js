@@ -6,12 +6,11 @@
 //    Without a Client ID, sign-in works in demo local form with a name.
 window.GOOGLE_CLIENT_ID = "";
 //
-// 2) Common free server: after deploying server/ to Cloudflare Workers
-//    (free tier, steps in README.md), put its URL here.
-//    Example: window.SERVER_URL = "https://coordination-simple-server.<your-subdomain>.workers.dev";
-//    When SERVER_URL is set, the counter and the forum are COMMON for
-//    everyone. When it is empty, everything stays local on this device.
-window.SERVER_URL = "";
+// 2) Common free server: server/ is deployed to Cloudflare Workers
+//    (free tier, steps in README.md) and its URL is set here, so the
+//    counter and the forum are COMMON for everyone. If this is emptied,
+//    everything stays local on this device instead.
+window.SERVER_URL = "https://coordination-simple-server.hazizimarios98.workers.dev";
 
 //
 // 3) Moderator (limited powers only): Mario's Google account.

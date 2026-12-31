@@ -1,4 +1,4 @@
-const CACHE = "coord-simple-global-v4";
+const CACHE = "coord-simple-global-v5";
 const SHELL = ["./", "index.html", "forum.html", "styles.css", "app.js", "config.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => Promise.allSettled(SHELL.map((u) => c.add(u)))).then(() => self.skipWaiting()));
